@@ -1,5 +1,7 @@
 # dsh-workspace-hide
 
+[![CI](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml/badge.svg)](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml)
+
 给 DSH 的侧栏加一层"工作区隐藏"：不常用的工作区从侧栏和新建会话选择器里收起来，
 工作区本身和它的会话照常载入。
 

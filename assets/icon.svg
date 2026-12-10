@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="dsh-workspace-hide-fill" x1="10" y1="14" x2="54" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f8cff"/>
+      <stop offset="1" stop-color="#1f5fd0"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0f1b2e"/>
+  <path d="M13 24.5c0-2.2 1.8-4 4-4h8.6c1.2 0 2.4.6 3.1 1.5l2.3 3h16c2.2 0 4 1.8 4 4v17c0 2.2-1.8 4-4 4H17c-2.2 0-4-1.8-4-4v-21.5Z" fill="url(#dsh-workspace-hide-fill)"/>
+  <path d="M19 40.5c3-4.2 7-6.3 12.4-6.3S40.8 36.3 43.8 40.5c-3 4.2-6.9 6.3-12.4 6.3S22 44.7 19 40.5Z" fill="#0f1b2e" fill-opacity="0.72"/>
+  <circle cx="31.5" cy="40.5" r="4.1" fill="#e8f2ff"/>
+  <circle cx="31.5" cy="40.5" r="1.9" fill="#1f5fd0"/>
+  <path d="M21 48 42 33" stroke="#e8f2ff" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

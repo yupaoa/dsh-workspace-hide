@@ -1,0 +1,60 @@
+{
+  "name": "dsh-workspace-hide",
+  "version": "0.1.0",
+  "description": "在侧栏和新建会话的选择器里隐藏不常用的工作区；工作区与其中的会话仍照常载入，官方插件零改动。",
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "plugin",
+    "workspace",
+    "cordis"
+  ],
+  "type": "module",
+  "main": "index.js",
+  "icon": "./assets/icon.svg",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "docs",
+    "assets/icon.svg",
+    "locale/*.json",
+    "LICENSE"
+  ],
+  "author": "yupaoa",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yupaoa/dsh-workspace-hide.git"
+  },
+  "homepage": "https://github.com/yupaoa/dsh-workspace-hide#readme",
+  "bugs": {
+    "url": "https://github.com/yupaoa/dsh-workspace-hide/issues"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "license": "MIT"
+}

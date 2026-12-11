@@ -53,7 +53,9 @@ number) leave the candidate list empty.
 
 The workspace's own `updatedAt` **is not used** — the official comment documents it as the last-mutation
 instant (rename, reorder), not session activity. Sessions are mapped to workspaces through
-`WorkspaceView.sessionIds`; on this machine all 65 sessions matched (no gaps), so no `cwd` fallback is needed.
+`WorkspaceView.sessionIds`; sampling showed no gaps, so no `cwd` fallback is applied. If a profile's
+`sessionIds` is itself incomplete, the idle estimate reads older than reality — the preview lists the actual
+dates, so it shows.
 
 > Caveat: if a workspace's session list is incomplete on the Host side (for example archived sessions that
 > are not loaded), its "last active" may look older than it is. Check the dates in the preview before
@@ -126,6 +128,7 @@ Both paths notify exactly once and write no Host state.
 | `__dshWorkspaceHide.clear()` | Clear (deletes the key), same as confirming in the panel |
 | `__dshWorkspaceHide.open()` | Select the plugin panel |
 | `__dshWorkspaceHide.stats()` | Hidden count, current mode, snapshot subscriber count |
+| `__dshWorkspaceHide.dump()` | **Temporary probe**: prints key workspace/session snapshot fields to diagnose the idle time source; not a stable interface and may be removed |
 
 ## Boundaries and known limitations
 

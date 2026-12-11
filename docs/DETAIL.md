@@ -49,8 +49,8 @@
 | 无会话 | 工作区 `createdAt` | 一个会话都没有 ⇒ 按“从未活动”算 |
 
 工作区自身的 `updatedAt` **不参与**——官方注释写明它是 last-mutation（改名/排序等），不代表会话活动。
-会话到工作区的映射用 `WorkspaceView.sessionIds`；本机实测 65 个会话全部对得上（无遗漏），
-所以不需要按 `cwd` 兜底匹配。
+会话到工作区的映射用 `WorkspaceView.sessionIds`；抽样时没有发现遗漏，所以不按 `cwd` 兜底匹配。
+若某个 profile 的 `sessionIds` 本身不完整，闲置判定会偏旧——预览里列的是实际日期，能看出来。
 
 > 注意：如果某个工作区的会话列表在 Host 侧不全（例如尚未载入的归档会话），它的“最后活动”
 > 可能偏旧。批量隐藏前请先看一遍预览里的日期。
@@ -115,6 +115,7 @@
 | `__dshWorkspaceHide.clear()` | 清空（含删键），等同面板里的确认操作 |
 | `__dshWorkspaceHide.open()` | 选中插件面板 |
 | `__dshWorkspaceHide.stats()` | 隐藏数量、当前模式、快照订阅者数量 |
+| `__dshWorkspaceHide.dump()` | **临时探针**：打印工作区/会话快照的关键字段，用于排查闲置时间源；不属于稳定接口，将来可能删除 |
 
 ## 边界与已知限制
 

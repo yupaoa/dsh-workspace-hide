@@ -45,7 +45,7 @@ workspaces themselves and their sessions keep loading exactly as before.
   so installing it again brings the same hidden list back. To leave no browser residue, press
   "Clear hidden list" (it asks for confirmation) before uninstalling, or run
   `localStorage.removeItem('dsh-workspace-hide/v2')`.
-- Only workspace ids (UUIDs) are stored, never paths or titles. Another browser, or cleared site data,
+- Only workspace ids (UUIDs) and the show mode are stored, never paths or titles. Another browser, or cleared site data,
   simply shows every workspace again — no data is lost.
 - The plugin keeps working after clearing: the next hide writes the list back on its own.
 - This is not access control: any hidden workspace can be restored, and the panel lists them all.

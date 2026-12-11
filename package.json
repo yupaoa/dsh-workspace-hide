@@ -1,7 +1,7 @@
 {
   "name": "@yupaoa/dsh-workspace-hide",
   "version": "0.3.0",
-  "description": "隐藏不常用的工作区，只影响显示：工作区与其中的会话仍照常载入。管理入口在侧栏面板「工作区隐藏」页。",
+  "description": "隐藏不常用的工作区，只影响显示：工作区与会话照常载入 / Hide rarely used workspaces from the sidebar; hiding only affects display and sessions still load.",
   "keywords": [
     "deepseek",
     "deepseek-harness",

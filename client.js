@@ -1,17 +1,20 @@
 /**
  * dsh-workspace-hide — Client half.
  *
- * 只做一件事：给「工作区列表」加一层隐藏投影。
+ * 给「工作区列表」加一层隐藏投影，并提供一个插件自己的面板页来管理隐藏名单。
  *
  * 官方 UI（侧栏 WorkspaceBrowser、hero 的 WorkspacePicker）读的是同一条数据：
  * `ctx.get('workspaces').list`（WorkspaceSource: getSnapshot/subscribe），
  * 它被 `ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } })`
  * 绑成全局的 `useWorkspaces`。渲染器在每次渲染时**动态**调用
- * `source.getSnapshot()`（`bindSnapshotSelector`），所以在本对象上包装这两个
- * 方法，侧栏三种分组、树形分组、新建会话选择器会同时生效——官方插件一行不改。
+ * `source.getSnapshot()`，所以在该对象上包装这两个方法，侧栏三种分组、
+ * 树形分组、新建会话选择器会同时生效——官方插件一行不改。
  *
+ * 存储只留 workspaceId（UUID，Host 永不复用），不存路径与标题：
+ * 面板里要显示名字时按 id 回查**过滤前**的原始快照（`installFilter().resolve`）。
  * 隐藏只存浏览器 localStorage，Host 侧的工作区与会话照常载入。
- * 任何一步不符合预期时，本插件降级为「什么都不隐藏」，只打一条 warn。
+ *
+ * 任何一步不符合预期时降级为「什么都不隐藏」，只打一条 warn，绝不弄坏 UI。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-workspace-hide',
@@ -24,121 +27,191 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useRef } = React
 
-    let createPortal = null
-    try {
-      const reactDom = require('react-dom')
-      if (typeof reactDom?.createPortal === 'function') createPortal = reactDom.createPortal
-    } catch {
-      createPortal = null
-    }
-
     const LOCALE_NS = 'workspaceHide'
-    const STORAGE_KEY = 'dsh-workspace-hide/v1'
-    const DEBUG_KEY = 'dsh-workspace-hide/debug'
-    const STYLE_ID = 'dsh-workspace-hide/styles'
     const TAG = 'dsh-workspace-hide:'
 
-    function readDebugFlag() {
-      try {
-        return window.localStorage.getItem(DEBUG_KEY) === '1'
-      } catch {
-        return false
-      }
-    }
-
-    function writeDebugFlag(value) {
-      try {
-        if (value) window.localStorage.setItem(DEBUG_KEY, '1')
-        else window.localStorage.removeItem(DEBUG_KEY)
-      } catch {}
-    }
+    /** 数据键（v2：只有 id 列表 + 显示模式）。 */
+    const STORAGE_KEY = 'dsh-workspace-hide/v2'
+    /** 历史键：v1 记录（带 path/title/at）与早期计时开关；迁移后一律清掉。 */
+    const LEGACY_KEYS = ['dsh-workspace-hide/v1', 'dsh-workspace-hide/debug']
+    const STYLE_ID = 'dsh-workspace-hide/styles'
+    /**
+     * 动态样式表：把「已隐藏但当前可见」的工作区行调暗。
+     * 只改我们自己的样式内容，不去碰官方行节点——官方行本来就带
+     * `data-row-key="workspace:<id>"`（archive-manager 也靠这个属性定位行）。
+     * 属性若将来改名，这里静默失效，不影响任何功能。
+     */
+    const DIM_STYLE_ID = 'dsh-workspace-hide/dim'
+    /** 主面板 key 与侧栏面板列表 id（同一个值，官方按 id 对应）。 */
+    const PANEL_ID = 'workspaceHide'
+    const PANEL_ORDER = 40
+    const MODES = ['hide', 'all', 'only']
+    const DEFAULT_MODE = 'hide'
 
     // ------------------------------------------------------------ 文案
 
     const zh = {
+      'panel.title': '工作区隐藏',
+      'panel.heading': '工作区隐藏',
+      'panel.summary.on': '隐藏中：{n}',
+      'panel.summary.off': '没有隐藏的工作区',
+      'panel.mode.title': '显示范围',
+      'panel.mode.hide': '不显示已隐藏',
+      'panel.mode.all': '全部工作区（显示已隐藏）',
+      'panel.mode.only': '仅显示已隐藏',
+      'panel.list.title': '已隐藏的工作区',
+      'panel.list.empty': '没有隐藏的工作区',
+      'panel.search.placeholder': '搜索已隐藏的工作区',
+      'panel.search.empty': '没有匹配的隐藏工作区',
+      'panel.idle.title': '隐藏闲置工作区',
+      'panel.idle.days': '闲置天数',
+      'panel.idle.preview': '预览闲置（{n}）',
+      'panel.idle.hint': '按工作区内会话的最后活动时间计算；排除正在运行的工作区与已隐藏项。',
+      'panel.idle.empty': '没有符合条件的闲置工作区',
+      'panel.idle.last': '最后活动 {date}',
+      'panel.idle.confirm': '隐藏这 {n} 个',
+      'panel.idle.cancel': '取消',
+      'panel.list.missing': '该工作区已不存在',
+      'panel.show': '显示',
+      'panel.showAll': '全部显示',
+      'panel.purge': '清空隐藏记录',
+      'panel.purge.hint': '只删除本机浏览器里的隐藏名单，不删除工作区，也不影响其中的会话。卸载时这份名单不会被自动删掉，所以卸载后再装回来，隐藏状态会原样恢复；想彻底清干净再卸载，就在卸载前点一次这里。',
+      'panel.purge.done': '已清空，所有工作区恢复显示。',
+      'purge.title': '清空隐藏记录？',
+      'purge.body': '已隐藏的 {n} 个工作区会立即恢复显示。这一步只删除本机浏览器里的隐藏名单，不删除工作区，也不影响其中的会话；清除后要重新隐藏，需在工作区右键菜单里再操作一次。',
+      'purge.body.empty': '当前没有隐藏的工作区。清空只会删掉本机浏览器里的这份名单。',
+      'purge.cancel': '取消',
+      'purge.confirm': '确定',
       'menu.hide': '隐藏工作区',
       'menu.unhide': '取消隐藏',
-      'button.title': '隐藏的工作区',
-      'panel.title': '隐藏的工作区',
-      'panel.empty': '没有隐藏的工作区',
-      'panel.hint': '隐藏只影响这里的显示：工作区与它的会话照常载入。',
-      'panel.unhide': '显示',
-      'panel.unhideAll': '全部显示',
-      'panel.close': '关闭',
     }
 
     const en = {
+      'panel.title': 'Workspace hide',
+      'panel.heading': 'Workspace hide',
+      'panel.summary.on': 'Hidden: {n}',
+      'panel.summary.off': 'No hidden workspaces',
+      'panel.mode.title': 'Show',
+      'panel.mode.hide': 'Hide hidden ones',
+      'panel.mode.all': 'All workspaces (show hidden)',
+      'panel.mode.only': 'Only hidden ones',
+      'panel.list.title': 'Hidden workspaces',
+      'panel.list.empty': 'No hidden workspaces',
+      'panel.search.placeholder': 'Search hidden workspaces',
+      'panel.search.empty': 'No hidden workspace matches',
+      'panel.idle.title': 'Hide idle workspaces',
+      'panel.idle.days': 'Idle days',
+      'panel.idle.preview': 'Preview idle ({n})',
+      'panel.idle.hint': 'Measured by the last activity of the workspace\'s sessions; running workspaces and already-hidden ones are excluded.',
+      'panel.idle.empty': 'No workspace matches',
+      'panel.idle.last': 'Last active {date}',
+      'panel.idle.confirm': 'Hide these {n}',
+      'panel.idle.cancel': 'Cancel',
+      'panel.list.missing': 'This workspace no longer exists',
+      'panel.show': 'Show',
+      'panel.showAll': 'Show all',
+      'panel.purge': 'Clear hidden list',
+      'panel.purge.hint': 'Removes only this browser\'s hidden list; workspaces and their sessions stay untouched. Uninstalling does not delete the list by itself, so installing the plugin again restores the same hidden workspaces — clear it here before uninstalling if you want nothing left behind.',
+      'panel.purge.done': 'Cleared. Every workspace is visible again.',
+      'purge.title': 'Clear the hidden list?',
+      'purge.body': 'The {n} hidden workspaces become visible immediately. This removes only this browser\'s hidden list; workspaces and their sessions stay untouched. To hide them again, use the workspace context menu.',
+      'purge.body.empty': 'Nothing is hidden right now. Clearing only removes this browser\'s list.',
+      'purge.cancel': 'Cancel',
+      'purge.confirm': 'Confirm',
       'menu.hide': 'Hide workspace',
       'menu.unhide': 'Unhide workspace',
-      'button.title': 'Hidden workspaces',
-      'panel.title': 'Hidden workspaces',
-      'panel.empty': 'No hidden workspaces',
-      'panel.hint': 'Hiding only affects this list; the workspace and its sessions still load.',
-      'panel.unhide': 'Show',
-      'panel.unhideAll': 'Show all',
-      'panel.close': 'Close',
     }
 
     // ------------------------------------------------------- 纯逻辑部分
-    // 这些函数不碰 React / DOM，Node 侧直接跑单元测试（exports.lib）。
+    // 不碰 React / DOM，Node 侧直接跑单元测试（exports.lib）。
 
     function isRecord(value) {
       return value !== null && typeof value === 'object' && !Array.isArray(value)
     }
 
-    /** 清洗隐藏记录：丢掉非法项与重复 id（Host 的 Workspace id 永不复用）。 */
-    function normalizeRecords(input) {
+    function normalizeMode(mode) {
+      return MODES.indexOf(mode) === -1 ? DEFAULT_MODE : mode
+    }
+
+    /**
+     * 清洗隐藏名单，只留工作区 id 字符串。
+     * 兼容历史形状（`{id}` / `{workspaceId}` 记录），去重并保持顺序。
+     * Host 的 Workspace id 是 UUID 且永不复用，所以 id 就是稳定主键。
+     */
+    function normalizeIds(input) {
       if (!Array.isArray(input)) return []
       const seen = new Set()
       const out = []
       for (const raw of input) {
-        if (!isRecord(raw)) continue
-        const id = typeof raw.id === 'string'
-          ? raw.id
-          : (typeof raw.workspaceId === 'string' ? raw.workspaceId : '')
+        const id = typeof raw === 'string'
+          ? raw
+          : (isRecord(raw) && typeof raw.id === 'string'
+            ? raw.id
+            : (isRecord(raw) && typeof raw.workspaceId === 'string' ? raw.workspaceId : ''))
         if (id === '' || seen.has(id)) continue
         seen.add(id)
-        out.push({
-          id,
-          path: typeof raw.path === 'string' ? raw.path : '',
-          title: typeof raw.title === 'string' ? raw.title : '',
-          at: typeof raw.at === 'string' ? raw.at : '',
-        })
+        out.push(id)
       }
       return out
     }
 
-    /** 读 localStorage 的原始字符串；坏数据一律当成「没有隐藏项」。 */
-    function parseHidden(raw) {
-      if (typeof raw !== 'string' || raw === '') return []
+    /**
+     * 读持久化字符串。兼容三种历史形状：
+     * v2 `{v:2, ids, mode}`；v1 `{version:1, hidden:[{id,...}]}`；更早的裸数组。
+     * 坏数据一律当成「没有隐藏项」。
+     */
+    function parseState(raw) {
+      const empty = { ids: [], mode: DEFAULT_MODE }
+      if (typeof raw !== 'string' || raw === '') return empty
+      let data
       try {
-        const data = JSON.parse(raw)
-        if (Array.isArray(data)) return normalizeRecords(data)
-        if (isRecord(data)) return normalizeRecords(data.hidden)
-        return []
+        data = JSON.parse(raw)
       } catch {
-        return []
+        return empty
       }
+      if (Array.isArray(data)) return { ids: normalizeIds(data), mode: DEFAULT_MODE }
+      if (!isRecord(data)) return empty
+      if (Array.isArray(data.ids)) return { ids: normalizeIds(data.ids), mode: normalizeMode(data.mode) }
+      if (Array.isArray(data.hidden)) return { ids: normalizeIds(data.hidden), mode: DEFAULT_MODE }
+      return empty
     }
 
-    function serializeHidden(records) {
-      return JSON.stringify({ version: 1, hidden: normalizeRecords(records) })
+    function serializeState(state) {
+      return JSON.stringify({
+        v: 2,
+        ids: normalizeIds(state?.ids),
+        mode: normalizeMode(state?.mode),
+      })
     }
 
-    /** 过滤 Workspace 行；没有东西要隐藏时返回原数组（保持引用身份）。 */
-    function filterItems(items, hiddenIds) {
+    /**
+     * 过滤 Workspace 行。返回原数组引用当结果没变化（React 判等靠它）。
+     * - hide：丢掉隐藏项（默认）
+     * - all ：原样返回（隐藏项仍可见，右键里能「取消隐藏」）
+     * - only：只留隐藏项
+     */
+    function filterItems(items, hiddenIds, mode) {
       if (!Array.isArray(items)) return items
-      if (hiddenIds.size === 0) return items
-      const next = items.filter((item) => !hiddenIds.has(item?.workspaceId))
+      const selected = normalizeMode(mode)
+      if (selected === 'all') return items
+      const set = hiddenIds instanceof Set ? hiddenIds : new Set(hiddenIds || [])
+      if (set.size === 0 && selected === 'hide') return items
+      const next = items.filter((item) => {
+        const hidden = set.has(item?.workspaceId)
+        return selected === 'only' ? hidden : !hidden
+      })
       return next.length === items.length ? items : next
     }
 
     /**
-     * 隐藏集合的本地状态。快照引用稳定（React 的 useSyncExternalStore 与
-     * `useWorkspaces(state => ...)` 都靠它判等），每次变更 bump 一次 version。
+     * 隐藏集合与显示模式的本地状态。快照对象身份稳定（React 的
+     * useSyncExternalStore 靠它判等），每次变更 bump 一次 version。
      */
     function createHiddenStore(initial, save) {
-      let records = normalizeRecords(initial)
+      let state = {
+        ids: normalizeIds(initial?.ids ?? initial),
+        mode: normalizeMode(initial?.mode),
+      }
       let version = 0
       const listeners = new Set()
 
@@ -153,10 +226,10 @@ window.__ModuleLoader__.load({
       }
 
       const commit = (next) => {
-        records = normalizeRecords(next)
+        state = { ids: normalizeIds(next.ids), mode: normalizeMode(next.mode) }
         version += 1
         try {
-          save?.(records)
+          save?.(state)
         } catch (error) {
           console.warn(TAG + 'could not persist the hidden list', error)
         }
@@ -165,107 +238,64 @@ window.__ModuleLoader__.load({
 
       return {
         version: () => version,
-        getSnapshot: () => records,
+        getSnapshot: () => state,
+        getIds: () => state.ids,
+        mode: () => state.mode,
+        setMode(mode) {
+          const next = normalizeMode(mode)
+          if (next === state.mode) return
+          commit({ ids: state.ids, mode: next })
+        },
         subscribe(listener) {
           listeners.add(listener)
           return () => { listeners.delete(listener) }
         },
-        isHidden: (id) => records.some((record) => record.id === id),
-        hide(record) {
-          if (!isRecord(record) || typeof record.id !== 'string' || record.id === '') return
-          if (records.some((item) => item.id === record.id)) return
-          commit([...records, {
-            id: record.id,
-            path: typeof record.path === 'string' ? record.path : '',
-            title: typeof record.title === 'string' ? record.title : '',
-            at: typeof record.at === 'string' ? record.at : '',
-          }])
+        isHidden: (id) => state.ids.indexOf(id) !== -1,
+        hide(id) {
+          if (typeof id !== 'string' || id === '') return
+          if (state.ids.indexOf(id) !== -1) return
+          commit({ ids: [...state.ids, id], mode: state.mode })
+        },
+        /** 批量隐藏：一次 commit、一次广播（避免 N 次重渲染）。 */
+        hideMany(ids) {
+          if (!Array.isArray(ids) || ids.length === 0) return
+          const next = [...state.ids]
+          for (const id of ids) {
+            if (typeof id !== 'string' || id === '') continue
+            if (next.indexOf(id) === -1) next.push(id)
+          }
+          if (next.length === state.ids.length) return
+          commit({ ids: next, mode: state.mode })
         },
         unhide(id) {
-          if (!records.some((record) => record.id === id)) return
-          commit(records.filter((record) => record.id !== id))
+          if (state.ids.indexOf(id) === -1) return
+          commit({ ids: state.ids.filter((item) => item !== id), mode: state.mode })
         },
         clear() {
-          if (records.length > 0) commit([])
+          if (state.ids.length > 0) commit({ ids: [], mode: state.mode })
         },
         /** 只清掉 Host 已不存在的记录；`existingIds` 必须是已就绪的完整基线。 */
         prune(existingIds) {
-          const next = records.filter((record) => existingIds.has(record.id))
-          if (next.length !== records.length) commit(next)
+          const next = state.ids.filter((id) => existingIds.has(id))
+          if (next.length !== state.ids.length) commit({ ids: next, mode: state.mode })
         },
       }
     }
 
     /**
-     * 计时与诊断。默认只维护一个对象（零开销）；把 localStorage 的
-     * `dsh-workspace-hide/debug` 设为 `'1'`（或调用 `__dshWorkspaceHide.debug(true)`）
-     * 才会在控制台打印每条耗时。
-     *
-     * 打点是回答"到底慢在哪"的唯一办法：
-     * - 首次读取：变更提交后，官方第一次重读快照的时刻（差 → 通知没送到）
-     * - 下一帧：下一次 rAF（差 → 官方渲染/布局是瓶颈）
-     */
-    const metrics = {
-      enabled: false,
-      record: null,
-      last: null,
-      /** @param listeners - 帧回调里再取，避免与安装顺序耦合。 */
-      begin(listeners) {
-        const start = nowMs()
-        const entry = { start, firstRead: null, frame: null, listeners: 0, hidden: null }
-        this.record = entry
-        const finish = () => {
-          if (this.record !== entry) return
-          entry.frame = nowMs() - start
-          try {
-            entry.listeners = listeners()
-            entry.hidden = null
-          } catch {}
-          this.record = null
-          this.last = entry
-          if (this.enabled) {
-            console.info(TAG + '变更 → 首次读取 ' + msText(entry.firstRead) + ' · 下一帧 ' + msText(entry.frame) + ' · 订阅者 ' + entry.listeners)
-          }
-        }
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
-        else setTimeout(finish, 16)
-      },
-      firstRead() {
-        const entry = this.record
-        if (entry === null || entry.firstRead !== null) return
-        entry.firstRead = nowMs() - entry.start
-      },
-    }
-
-    function nowMs() {
-      return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
-    }
-
-    function msText(value) {
-      return value === null ? '—' : value.toFixed(1) + ' ms'
-    }
-
-    /**
-     * 在 WorkspaceSource 上装过滤。返回 `{ ok, dispose, listenerCount }`：
+     * 在 WorkspaceSource 上装过滤。返回 `{ ok, dispose, resolve, listenerCount }`：
      * ok 为 false 表示这条数据源不是预期形状，调用方应降级而不是硬打。
      *
-     * 广播（隐藏/显示之后怎么叫醒 UI）有两条路：
+     * `resolve(id)` 读**原始**基线快照（过滤前），用来给面板里的隐藏项取名字；
+     * 过滤后的快照里已经没有被隐藏的行了，所以这是唯一的名字来源。
      *
-     * 1. 首选：借用官方控制器自己的 `invalidate()`（私有方法，语义正好是
-     *    "状态变了，微任务里 flush 一次"）。它的 `flush()` 会遍历 `listeners`
-     *    集合——**包括在我们打补丁之前就已经订阅好的官方组件**——把它们全部
-     *    叫醒重读快照。这是我们唯一能确定"官方侧栏真的收到"的路径；只靠本地
-     *    store 通知，早先订阅的监听者根本收不到，界面只能靠下一次无关重渲染
-     *    顺带刷新（表现为固定一两秒的延迟）。
-     *
-     * 2. 兜底：拿不到 `invalidate`（版本改名等）时，退回"订阅者同时挂到本地
-     *    store"的旧行为——慢，但一定不会卡死。
-     *
-     * 两条路都只是"通知"，不写任何 Host 状态，出问题最多是回到旧行为。
+     * 广播：优先借用官方控制器自己的 `invalidate()`（私有方法，语义正好是
+     * "状态变了，微任务里 flush 一次"），它能叫醒在我们打补丁之前就订阅好的
+     * 官方组件；拿不到时退回"订阅者同时挂到本地 store"的慢路径。
      */
     function installFilter(service, store) {
       const source = service?.list
-      const inert = { ok: false, dispose: () => {}, listenerCount: 0 }
+      const inert = { ok: false, dispose: () => {}, resolve: () => null, raw: () => null, listenerCount: 0 }
       if (!source || typeof source.getSnapshot !== 'function' || typeof source.subscribe !== 'function') return inert
       const probe = source.getSnapshot()
       if (!isRecord(probe) || !Array.isArray(probe.items)) return inert
@@ -274,8 +304,7 @@ window.__ModuleLoader__.load({
       let cachedBase = null
       let cachedVersion = -1
       let cachedValue = probe
-      const hiddenIds = () => new Set(store.getSnapshot().map((record) => record.id))
-      /** 订阅者登记簿：`invalidate()` 不可用/抛错时用它兜底点名。 */
+      const hiddenIds = () => new Set(store.getIds())
       const tracked = new Set()
       const wakeModel = typeof source.invalidate === 'function' ? source.invalidate : null
 
@@ -286,16 +315,14 @@ window.__ModuleLoader__.load({
         if (base === cachedBase && version === cachedVersion) return cachedValue
         cachedBase = base
         cachedVersion = version
-        const items = filterItems(base.items, hiddenIds())
+        const items = filterItems(base.items, hiddenIds(), store.mode())
         cachedValue = items === base.items ? base : { ...base, items }
-        metrics.firstRead()
         return cachedValue
       }
 
       source.subscribe = function hiddenSubscribe(listener) {
         tracked.add(listener)
         const offModel = original.subscribe.call(this, listener)
-        // 兜底路径才需要把监听者挂到本地 store；首选路径由控制器统一广播。
         const offStore = wakeModel === null ? store.subscribe(listener) : null
         return () => {
           tracked.delete(listener)
@@ -304,9 +331,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** 一次隐藏/显示之后：走控制器广播；失败就点名通知登记簿里的订阅者。 */
       const wake = () => {
-        // 兜底模式：订阅者已经挂在本地 store 上，store 通知就是唯一路径。
         if (wakeModel === null) return
         try {
           wakeModel.call(source)
@@ -333,6 +358,26 @@ window.__ModuleLoader__.load({
           const internal = source.listeners
           return internal instanceof Set ? internal.size : tracked.size
         },
+        /** 未经过滤的原始快照（诊断/名字查询用）。 */
+        raw() {
+          try {
+            return original.getSnapshot.call(source)
+          } catch {
+            return null
+          }
+        },
+        /** 按 id 到过滤前的基线里找这一行（取名字用）。 */
+        resolve(id) {
+          if (typeof id !== 'string' || id === '') return null
+          let base
+          try {
+            base = original.getSnapshot.call(source)
+          } catch {
+            return null
+          }
+          if (!isRecord(base) || !Array.isArray(base.items)) return null
+          return base.items.find((item) => item?.workspaceId === id) ?? null
+        },
         dispose: () => {
           try { offBridge() } catch {}
           try { offPrune() } catch {}
@@ -345,21 +390,61 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------- 存储
 
-    function loadStored() {
+    function readRaw(key) {
       try {
-        return parseHidden(window.localStorage.getItem(STORAGE_KEY))
-      } catch (error) {
-        console.warn(TAG + 'could not read the hidden list', error)
-        return []
+        return window.localStorage.getItem(key)
+      } catch {
+        return null
       }
     }
 
-    function saveStored(records) {
+    function writeRaw(key, value) {
       try {
-        window.localStorage.setItem(STORAGE_KEY, serializeHidden(records))
+        window.localStorage.setItem(key, value)
       } catch (error) {
         console.warn(TAG + 'could not write the hidden list', error)
       }
+    }
+
+    function removeRaw(key) {
+      try {
+        window.localStorage.removeItem(key)
+      } catch {}
+    }
+
+    /** 读当前状态；v1 存在时顺手迁移成 v2 并把旧键删掉。 */
+    function loadStored() {
+      const raw = readRaw(STORAGE_KEY)
+      if (raw !== null) {
+        const state = parseState(raw)
+        removeRaw(LEGACY_KEYS[0])
+        removeRaw(LEGACY_KEYS[1])
+        return state
+      }
+      const legacy = readRaw(LEGACY_KEYS[0])
+      if (legacy !== null) {
+        const state = parseState(legacy)
+        writeRaw(STORAGE_KEY, serializeState(state))
+        removeRaw(LEGACY_KEYS[0])
+        removeRaw(LEGACY_KEYS[1])
+        return state
+      }
+      removeRaw(LEGACY_KEYS[1])
+      return { ids: [], mode: DEFAULT_MODE }
+    }
+
+    function saveStored(state) {
+      writeRaw(STORAGE_KEY, serializeState(state))
+    }
+
+    /**
+     * 清空：先把名单写空（等于全部显示），再删掉数据键与历史键。
+     * removeItem 只删持久化数据，不删代码；之后再次隐藏会自动把键写回来。
+     */
+    function purgeStored(mode) {
+      writeRaw(STORAGE_KEY, serializeState({ ids: [], mode: normalizeMode(mode) }))
+      removeRaw(STORAGE_KEY)
+      for (const key of LEGACY_KEYS) removeRaw(key)
     }
 
     // ---------------------------------------------------------- 图标
@@ -394,114 +479,161 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    function IconSearch({ size = 14 } = {}) {
+      return glyph(size, [
+        h('circle', { key: 'c', cx: 7, cy: 7, r: 4.3 }),
+        h('path', { key: 'l', d: 'M10.4 10.4 13.6 13.6' }),
+      ])
+    }
+
     // ---------------------------------------------------------- 样式
 
     const STYLES = `
-.dsh-wsh-footer {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary, currentColor);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-.dsh-wsh-footer:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-.dsh-wsh-footer:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.dsh-wsh-footer-icon { display: inline-flex; }
-.dsh-wsh-footer-label { white-space: nowrap; }
-.dsh-wsh-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  border-radius: 8px;
-  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary));
-  color: var(--dsw-alias-label-inverted, #fff);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.dsh-wsh-panel {
-  position: fixed;
-  z-index: 70;
+/* ---- 主面板页 ---- */
+.dsh-wsh-page {
   box-sizing: border-box;
-  width: 264px;
-  max-height: 62vh;
+  height: 100%;
   overflow: auto;
-  padding: 4px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-lg, 12px);
-  background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-2));
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, none);
-  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
-  box-shadow: var(--dsw-elevation-panel, var(--dsw-shadow-lv3, 0 10px 24px rgba(0, 0, 0, 0.24)));
+  padding: calc(var(--dsh-frame-top-clearance, 0px) + 24px) 32px 56px;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  font-size: var(--dsh-content-font-size, 14px);
 }
-.dsh-wsh-head {
+.dsh-wsh-inner { max-width: 720px; margin: 0 auto; }
+.dsh-wsh-titleRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 4px;
+}
+.dsh-wsh-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.35; }
+.dsh-wsh-summary {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dsh-wsh-section { margin: 24px 0 0; padding: 16px 0 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.dsh-wsh-sectionHead {
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.dsh-wsh-sectionHeadRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 4px 7px 2px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  gap: 12px;
+  margin: 0 0 8px;
 }
-.dsh-wsh-x {
-  display: inline-flex;
+.dsh-wsh-sectionHeadRow .dsh-wsh-sectionHead { margin: 0; }
+.dsh-wsh-modes { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.dsh-wsh-mode {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
   border: 0;
-  border-radius: var(--dsw-radius-md, 6px);
+  border-radius: 8px;
   background: transparent;
-  color: inherit;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
   cursor: pointer;
 }
-.dsh-wsh-x:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-.dsh-wsh-empty { padding: 8px 7px; color: var(--dsw-alias-label-tertiary); }
+.dsh-wsh-mode:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-wsh-mode:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.dsh-wsh-radio {
+  position: relative;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--dsw-alias-border-l3);
+  border-radius: 50%;
+}
+.dsh-wsh-mode[aria-checked="true"] .dsh-wsh-radio { border-color: var(--dsw-alias-brand-primary); }
+.dsh-wsh-mode[aria-checked="true"] .dsh-wsh-radio::after {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-brand-primary);
+}
 .dsh-wsh-list { margin: 0; padding: 0; list-style: none; }
+.dsh-wsh-search { position: relative; margin: 0 0 12px; }
+.dsh-wsh-searchIcon {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  display: inline-flex;
+  transform: translateY(-50%);
+  color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
+}
+.dsh-wsh-searchInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 32px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.dsh-wsh-searchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
+.dsh-wsh-searchInput:hover { border-color: var(--dsw-alias-border-l3); }
+.dsh-wsh-searchInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary));
+}
+.dsh-wsh-searchInput::-webkit-search-cancel-button { cursor: pointer; }
 .dsh-wsh-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 7px;
-  border-radius: var(--dsw-radius-md, 6px);
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
 }
 .dsh-wsh-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-wsh-meta { flex: 1 1 auto; min-width: 0; }
-.dsh-wsh-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dsh-wsh-path {
+.dsh-wsh-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.dsh-wsh-sub {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
-  direction: rtl;
-  text-align: left;
 }
+.dsh-wsh-empty { padding: 6px 0; color: var(--dsw-alias-label-tertiary); font-size: 13px; }
 .dsh-wsh-action {
   flex: 0 0 auto;
-  height: 22px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 10px;
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md, 6px);
+  border-radius: 6px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 .dsh-wsh-action:hover {
@@ -509,8 +641,120 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
-.dsh-wsh-hint { padding: 6px 7px 2px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.5; }
-.dsh-wsh-foot { padding: 4px 7px 2px; }
+.dsh-wsh-action:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-wsh-danger {
+  height: 30px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-state-danger-primary, var(--dsw-alias-label-primary));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dsh-wsh-danger:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-wsh-danger:focus-visible { outline: 2px solid var(--dsw-alias-state-danger-primary, var(--dsw-alias-brand-primary)); outline-offset: 1px; }
+.dsh-wsh-action:disabled, .dsh-wsh-danger:disabled { opacity: 0.45; cursor: default; background: transparent; }
+.dsh-wsh-idleRow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 8px; }
+.dsh-wsh-idleLabel { color: var(--dsw-alias-label-secondary); font-size: 13px; }
+.dsh-wsh-number {
+  box-sizing: border-box;
+  width: 88px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.dsh-wsh-number:hover { border-color: var(--dsw-alias-border-l3); }
+.dsh-wsh-number:focus { outline: none; border-color: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)); }
+.dsh-wsh-preview {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dsh-wsh-previewFoot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.dsh-wsh-hint { margin: 8px 0 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 1.55; }
+.dsh-wsh-done { margin: 8px 0 0; color: var(--dsw-alias-state-success-primary, var(--dsw-alias-label-secondary)); font-size: 12px; }
+
+/* ---- 确认对话框（渲染在 shell.overlay 里，该层默认点击穿透） ---- */
+.dsh-wsh-mask {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.42);
+}
+.dsh-wsh-dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  padding: 20px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg, 12px);
+  background-color: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-2, #26262a));
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px));
+  box-shadow: var(--dsw-elevation-panel, var(--dsw-shadow-lv3, 0 18px 40px rgba(0, 0, 0, 0.32)));
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-wsh-dialogHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dsh-wsh-dialogTitle { margin: 0; font-size: 15px; font-weight: 600; }
+.dsh-wsh-dialogBody {
+  margin: 10px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dsh-wsh-dialogFoot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dsh-wsh-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.dsh-wsh-x:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dsh-wsh-x:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+/* 确认框里的「确定」：与「取消」同一造型，只把颜色换成危险色。 */
+.dsh-wsh-primary {
+  height: 26px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-state-danger-primary, #e5484d);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-state-danger-primary, #e5484d);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dsh-wsh-primary:hover {
+  border-color: var(--dsw-alias-state-danger-primary, #e5484d);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-state-danger-primary, #e5484d);
+}
+.dsh-wsh-primary:focus-visible { outline: 2px solid var(--dsw-alias-state-danger-primary, #e5484d); outline-offset: 1px; }
 `
 
     function ensureStyles() {
@@ -522,111 +766,307 @@ window.__ModuleLoader__.load({
       document.head.appendChild(node)
     }
 
-    // -------------------------------------------------------- 管理面板
-
-    function useHiddenRecords(store) {
-      const [records, setRecords] = useState(() => store.getSnapshot())
-      useEffect(() => {
-        setRecords(store.getSnapshot())
-        return store.subscribe(() => { setRecords(store.getSnapshot()) })
-      }, [store])
-      return records
+    /** 生成「调暗」规则：只在 `all` 模式下、且确有隐藏项时才有内容。 */
+    function dimRules(ids, mode) {
+      if (normalizeMode(mode) !== 'all') return ''
+      if (!Array.isArray(ids) || ids.length === 0) return ''
+      return ids.map((id) =>
+        `[data-row-key="workspace:${id}"] { opacity: 0.5; }\n` +
+        `[data-row-key="workspace:${id}"]:hover, [data-row-key="workspace:${id}"]:focus-within { opacity: 0.85; }`,
+      ).join('\n')
     }
 
-    function ManageButton(props) {
-      // `locale` 注册项正常会注入 `t`；拿不到时退回键名，绝不让槽位条目崩掉。
+    // ------------------------------------------------------ 组件
+
+    /** 侧栏面板列表里的一行图标（owner props: size / active）。 */
+    function SidebarPanelIcon(props) {
+      const size = props && typeof props.size === 'number' ? props.size : 16
+      return h(IconEyeOff, { size })
+    }
+
+    function useStoreState(store) {
+      const [state, setState] = useState(() => (store ? store.getSnapshot() : { ids: [], mode: DEFAULT_MODE }))
+      useEffect(() => {
+        if (!store) return undefined
+        setState(store.getSnapshot())
+        return store.subscribe(() => { setState(store.getSnapshot()) })
+      }, [store])
+      return state
+    }
+
+    /** 极简信号：读当前值 + 订阅变更。对话框显隐用它，不引入额外机制。 */
+    function createSignal(initial) {
+      let value = initial
+      const listeners = new Set()
+      return {
+        get: () => value,
+        set(next) {
+          if (next === value) return
+          value = next
+          for (const listener of [...listeners]) {
+            try { listener() } catch {}
+          }
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+      }
+    }
+
+    function useSignalValue(signal) {
+      const [value, setValue] = useState(() => (signal ? signal.get() : null))
+      useEffect(() => {
+        if (!signal) return undefined
+        setValue(signal.get())
+        return signal.subscribe(() => setValue(signal.get()))
+      }, [signal])
+      return value
+    }
+
+    /**
+     * 清空确认框：注册在 root 的 `shell.overlay`（官方 list 槽，frame-wide 浮层）。
+     *
+     * 三个必须遵守的点：
+     * 1. 该层默认**点击穿透**，条目要自己 `pointer-events: auto`，否则拦不住背景、也点不到按钮；
+     * 2. 该槽是常驻渲染的，没请求时必须 `return null`；
+     * 3. hooks 必须在提前 return 之前全部调用完。
+     */
+    function PurgeDialogEntry(props) {
       const t = typeof props.t === 'function' ? props.t : (key) => key
-      const { wide = true, hiddenWorkspaces } = props
-      if (!hiddenWorkspaces || typeof hiddenWorkspaces.getSnapshot !== 'function') return null
-      const records = useHiddenRecords(hiddenWorkspaces)
-      const [open, setOpen] = useState(false)
-      const [anchor, setAnchor] = useState(null)
-      const buttonRef = useRef(null)
-      const panelRef = useRef(null)
+      const { dialog, store, purge } = props
+      if (!dialog || typeof dialog.get !== 'function') return null
+      const request = useSignalValue(dialog) || { open: false, doneAt: 0 }
+      const open = request.open === true
+      const cancelRef = useRef(null)
+      const dialogRef = useRef(dialog)
+      dialogRef.current = dialog
+      const doneAtRef = useRef(request.doneAt)
+      doneAtRef.current = request.doneAt
 
       useEffect(() => {
         if (!open) return undefined
-        const place = () => {
-          const node = buttonRef.current
-          if (node === null) return
-          const rect = node.getBoundingClientRect()
-          setAnchor({
-            left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)),
-            bottom: Math.max(8, window.innerHeight - rect.top + 8),
-          })
-        }
-        place()
-        const onPointerDown = (event) => {
-          const panel = panelRef.current
-          if (panel !== null && panel.contains(event.target)) return
-          if (buttonRef.current !== null && buttonRef.current.contains(event.target)) return
-          setOpen(false)
-        }
+        if (cancelRef.current && typeof cancelRef.current.focus === 'function') cancelRef.current.focus()
+        const cancel = () => dialogRef.current.set({ open: false, doneAt: doneAtRef.current })
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') setOpen(false)
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            cancel()
+          }
         }
-        window.addEventListener('resize', place)
-        window.addEventListener('pointerdown', onPointerDown, true)
-        window.addEventListener('keydown', onKeyDown)
-        return () => {
-          window.removeEventListener('resize', place)
-          window.removeEventListener('pointerdown', onPointerDown, true)
-          window.removeEventListener('keydown', onKeyDown)
-        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return () => window.removeEventListener('keydown', onKeyDown, true)
       }, [open])
 
-      const toggle = () => setOpen((value) => !value)
+      if (!open) return null
 
-      const button = h('button', {
-        ref: buttonRef,
-        type: 'button',
-        className: 'dsh-wsh-footer',
-        title: t('button.title'),
-        'aria-label': t('button.title'),
-        'aria-haspopup': 'dialog',
-        'aria-expanded': open ? 'true' : 'false',
-        onClick: toggle,
+      const count = store && typeof store.getIds === 'function' ? store.getIds().length : 0
+      const close = () => { dialogRef.current.set({ open: false, doneAt: doneAtRef.current }) }
+      const confirm = () => {
+        try {
+          if (typeof purge === 'function') purge()
+          else if (store) store.clear()
+        } catch (error) {
+          console.warn(TAG + 'could not clear the hidden list', error)
+        }
+        dialogRef.current.set({ open: false, doneAt: Date.now() })
+      }
+
+      return h('div', {
+        className: 'dsh-wsh-mask',
+        onMouseDown: (event) => { if (event.target === event.currentTarget) close() },
       },
-      h('span', { className: 'dsh-wsh-footer-icon' }, h(IconEyeOff, { size: 15 })),
-      wide ? h('span', { className: 'dsh-wsh-footer-label' }, t('button.title')) : null,
-      records.length > 0 ? h('span', { className: 'dsh-wsh-badge' }, String(records.length)) : null)
-
-      const panelNode = open && anchor !== null ? h('div', {
-        ref: panelRef,
-        className: 'dsh-wsh-panel',
+      h('div', {
+        className: 'dsh-wsh-dialog',
         role: 'dialog',
-        'aria-label': t('panel.title'),
-        style: { left: anchor.left + 'px', bottom: anchor.bottom + 'px' },
+        'aria-modal': 'true',
+        'aria-labelledby': 'dsh-wsh-dialog-title',
       },
-      h('div', { className: 'dsh-wsh-head' },
-        h('span', null, t('panel.title')),
-        h('button', { type: 'button', className: 'dsh-wsh-x', 'aria-label': t('panel.close'), onClick: () => setOpen(false) },
-          h(IconClose, { size: 14 }))),
-      records.length === 0
-        ? h('div', { className: 'dsh-wsh-empty' }, t('panel.empty'))
-        : h('ul', { className: 'dsh-wsh-list' }, records.map((record) => h('li', { key: record.id, className: 'dsh-wsh-row' },
-          h('div', { className: 'dsh-wsh-meta' },
-            h('div', { className: 'dsh-wsh-title', title: record.title || record.path || record.id },
-              record.title || record.path || record.id),
-            record.path !== '' ? h('div', { className: 'dsh-wsh-path', title: record.path }, record.path) : null),
-          h('button', {
-            type: 'button',
-            className: 'dsh-wsh-action',
-            onClick: () => { hiddenWorkspaces.unhide(record.id) },
-          }, t('panel.unhide'))))),
-      h('div', { className: 'dsh-wsh-hint' }, t('panel.hint')),
-      records.length > 1
-        ? h('div', { className: 'dsh-wsh-foot' },
-          h('button', {
-            type: 'button',
-            className: 'dsh-wsh-action',
-            onClick: () => { hiddenWorkspaces.clear() },
-          }, t('panel.unhideAll')))
-        : null) : null
+      h('div', { className: 'dsh-wsh-dialogHead' },
+        h('h2', { className: 'dsh-wsh-dialogTitle', id: 'dsh-wsh-dialog-title' }, t('purge.title')),
+        h('button', {
+          type: 'button',
+          className: 'dsh-wsh-x',
+          'aria-label': t('purge.cancel'),
+          onClick: close,
+        }, h(IconClose, { size: 14 }))),
+      h('p', { className: 'dsh-wsh-dialogBody' },
+        count > 0 ? t('purge.body').replace('{n}', String(count)) : t('purge.body.empty')),
+      h('div', { className: 'dsh-wsh-dialogFoot' },
+        h('button', {
+          ref: cancelRef,
+          type: 'button',
+          className: 'dsh-wsh-action',
+          onClick: close,
+        }, t('purge.cancel')),
+        h('button', {
+          type: 'button',
+          className: 'dsh-wsh-primary',
+          onClick: confirm,
+        }, t('purge.confirm')))))
+    }
 
-      return h(React.Fragment, null,
-        button,
-        panelNode !== null && createPortal !== null ? createPortal(panelNode, document.body) : panelNode)
+    /** 插件自己的面板页：显示范围、隐藏名单、清空（确认框走 shell.overlay）。 */
+    function WorkspaceHidePanel(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => key
+      const { store, lookup, dialog, idle } = props
+      const state = useStoreState(store)
+      const request = useSignalValue(dialog) || { open: false, doneAt: 0 }
+      const [query, setQuery] = useState('')
+      const [days, setDays] = useState('30')
+      const [preview, setPreview] = useState(null)
+      if (!store || typeof store.getSnapshot !== 'function') return null
+
+      const ids = state.ids
+      const mode = state.mode
+      const needle = query.trim().toLowerCase()
+      const visibleIds = needle === ''
+        ? ids
+        : ids.filter((id) => {
+          const item = typeof lookup === 'function' ? lookup(id) : null
+          const hay = [id, item?.title, item?.path]
+            .filter((part) => typeof part === 'string' && part !== '')
+            .join(' ')
+            .toLowerCase()
+          return hay.indexOf(needle) !== -1
+        })
+      const idleRows = typeof idle === 'function' ? idle() : []
+      const daysNum = Number.parseInt(days, 10)
+      const cutoff = Number.isFinite(daysNum) && daysNum > 0 ? Date.now() - daysNum * 86400000 : null
+      const idleCandidates = cutoff === null
+        ? []
+        : idleRows.filter((row) => !store.isHidden(row.id) && row.running !== true && typeof row.last === 'number' && row.last < cutoff)
+      const summary = ids.length > 0
+        ? t('panel.summary.on').replace('{n}', String(ids.length))
+        : t('panel.summary.off')
+
+      const rows = visibleIds.map((id) => {
+        const item = typeof lookup === 'function' ? lookup(id) : null
+        const name = item && typeof item.title === 'string' && item.title !== ''
+          ? item.title
+          : (item && typeof item.path === 'string' && item.path !== '' ? item.path : id)
+        return h('li', { key: id, className: 'dsh-wsh-row' },
+          h('div', { className: 'dsh-wsh-meta' },
+            h('div', { className: 'dsh-wsh-name', title: name }, name),
+            item === null || item === undefined
+              ? h('div', { className: 'dsh-wsh-sub' }, t('panel.list.missing'))
+              : h('div', { className: 'dsh-wsh-sub', title: String(item.path ?? '') }, String(item.path ?? id))),
+          h('button', {
+            type: 'button',
+            className: 'dsh-wsh-action',
+            onClick: () => { store.unhide(id) },
+          }, t('panel.show')))
+      })
+
+      const modeRow = (value, label) => h('button', {
+        key: value,
+        type: 'button',
+        className: 'dsh-wsh-mode',
+        role: 'radio',
+        'aria-checked': mode === value ? 'true' : 'false',
+        onClick: () => { store.setMode(value) },
+      },
+      h('span', { className: 'dsh-wsh-radio', 'aria-hidden': 'true' }),
+      h('span', null, label))
+
+      const done = request.doneAt > 0 && ids.length === 0
+
+      return h('div', { className: 'dsh-wsh-page' },
+        h('div', { className: 'dsh-wsh-inner' },
+          h('div', { className: 'dsh-wsh-titleRow' },
+            h('h1', { className: 'dsh-wsh-title' }, t('panel.heading')),
+            h('span', { className: 'dsh-wsh-summary' }, summary)),
+
+          h('section', { className: 'dsh-wsh-section' },
+            h('h2', { className: 'dsh-wsh-sectionHead' }, t('panel.mode.title')),
+            h('div', { className: 'dsh-wsh-modes', role: 'radiogroup', 'aria-label': t('panel.mode.title') },
+              modeRow('hide', t('panel.mode.hide')),
+              modeRow('all', t('panel.mode.all')),
+              modeRow('only', t('panel.mode.only')))),
+
+          h('section', { className: 'dsh-wsh-section' },
+            h('h2', { className: 'dsh-wsh-sectionHead' }, t('panel.idle.title')),
+            h('div', { className: 'dsh-wsh-idleRow' },
+              h('label', { className: 'dsh-wsh-idleLabel', htmlFor: 'dsh-wsh-idle-days' }, t('panel.idle.days')),
+              h('input', {
+                id: 'dsh-wsh-idle-days',
+                type: 'number',
+                min: '1',
+                max: '3650',
+                className: 'dsh-wsh-number',
+                value: days,
+                'aria-label': t('panel.idle.days'),
+                onChange: (event) => { setDays(event.target.value); setPreview(null) },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'dsh-wsh-action',
+                disabled: idleCandidates.length === 0,
+                onClick: () => { setPreview(idleCandidates) },
+              }, t('panel.idle.preview').replace('{n}', String(idleCandidates.length)))),
+            h('p', { className: 'dsh-wsh-hint' }, t('panel.idle.hint')),
+            preview === null
+              ? null
+              : h('div', { className: 'dsh-wsh-preview' },
+                preview.length === 0
+                  ? h('div', { className: 'dsh-wsh-empty' }, t('panel.idle.empty'))
+                  : h('ul', { className: 'dsh-wsh-list' }, preview.map((row) => h('li', { key: row.id, className: 'dsh-wsh-row' },
+                    h('div', { className: 'dsh-wsh-meta' },
+                      h('div', { className: 'dsh-wsh-name', title: String(row.item?.path ?? '') }, String(row.item?.title ?? row.item?.path ?? row.id)),
+                      h('div', { className: 'dsh-wsh-sub' },
+                        t('panel.idle.last').replace('{date}', new Date(row.last).toLocaleDateString())))))),
+                h('div', { className: 'dsh-wsh-previewFoot' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-wsh-action',
+                    onClick: () => { setPreview(null) },
+                  }, t('panel.idle.cancel')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-wsh-danger',
+                    disabled: preview.length === 0,
+                    onClick: () => {
+                      store.hideMany(preview.map((row) => row.id))
+                      setPreview(null)
+                    },
+                  }, t('panel.idle.confirm').replace('{n}', String(preview.length)))))),
+
+          h('section', { className: 'dsh-wsh-section' },
+            h('div', { className: 'dsh-wsh-sectionHeadRow' },
+              h('h2', { className: 'dsh-wsh-sectionHead' }, t('panel.list.title')),
+              ids.length > 0
+                ? h('button', {
+                  type: 'button',
+                  className: 'dsh-wsh-action',
+                  onClick: () => { store.clear() },
+                }, t('panel.showAll'))
+                : null),
+            ids.length > 0
+              ? h('div', { className: 'dsh-wsh-search' },
+                h('span', { className: 'dsh-wsh-searchIcon', 'aria-hidden': 'true' }, h(IconSearch, { size: 14 })),
+                h('input', {
+                  type: 'search',
+                  className: 'dsh-wsh-searchInput',
+                  value: query,
+                  placeholder: t('panel.search.placeholder'),
+                  'aria-label': t('panel.search.placeholder'),
+                  onChange: (event) => setQuery(event.target.value),
+                }))
+              : null,
+            ids.length === 0
+              ? h('div', { className: 'dsh-wsh-empty' }, t('panel.list.empty'))
+              : (visibleIds.length === 0
+                ? h('div', { className: 'dsh-wsh-empty' }, t('panel.search.empty'))
+                : h('ul', { className: 'dsh-wsh-list' }, rows))),
+
+          h('section', { className: 'dsh-wsh-section' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-wsh-danger',
+              onClick: () => { if (dialog) dialog.set({ open: true, doneAt: 0 }) },
+            }, t('panel.purge')),
+            h('p', { className: 'dsh-wsh-hint' }, t('panel.purge.hint')),
+            done ? h('p', { className: 'dsh-wsh-done', role: 'status' }, t('panel.purge.done')) : null)))
     }
 
     // ---------------------------------------------------------- apply
@@ -644,12 +1084,86 @@ window.__ModuleLoader__.load({
       }, TAG + 'styles')
 
       const store = createHiddenStore(loadStored(), saveStored)
-      metrics.enabled = readDebugFlag()
-      let installed = { listenerCount: 0 }
-      // 计时订阅先于 installFilter 注册：一次变更里它拿到 t0，广播随后发生。
-      ctx.effect(() => store.subscribe(() => {
-        metrics.begin(() => (installed === null ? 0 : installed.listenerCount))
-      }), TAG + 'timing')
+
+      // 0) 面板要用的名字查询：指向当前装好的过滤器；降级时返回 null。
+      let installed = { ok: false, resolve: () => null, listenerCount: 0, dispose: () => {} }
+      const lookup = (id) => {
+        try {
+          return installed.ok ? installed.resolve(id) : null
+        } catch {
+          return null
+        }
+      }
+      const purge = () => {
+        store.clear()
+        purgeStored(store.mode())
+      }
+
+      /**
+       * 闲置候选：逐个工作区算出「最后活动时间」（毫秒）与是否在运行。
+       * 时间来源（本机实测确认）：`ctx.sessions.list` 的 `SessionSummary`，
+       * 取 `projectionValues.sessionListMetadata.lastPromptAt`，缺失时退回 `updatedAt`；
+       * 一个会话都没有的工作区退回 `createdAt`。工作区自身的 `updatedAt` 是
+       * last-mutation（改名/排序），不能当活动时间，这里不使用。
+       */
+      const readIdle = () => {
+        const base = installed.raw ? installed.raw() : null
+        const items = isRecord(base) && Array.isArray(base.items) ? base.items : []
+        let sessions = null
+        try {
+          sessions = ctx.get('sessions')
+        } catch {
+          sessions = null
+        }
+        let byId = {}
+        try {
+          byId = sessions?.list?.getSnapshot?.()?.byId ?? {}
+        } catch {
+          byId = {}
+        }
+        const out = []
+        for (const item of items) {
+          if (!isRecord(item) || typeof item.workspaceId !== 'string') continue
+          const sessionIds = Array.isArray(item.sessionIds) ? item.sessionIds : []
+          let last = null
+          let running = false
+          for (const sid of sessionIds) {
+            const row = byId[sid]
+            if (!isRecord(row)) continue
+            if (row.running === true) running = true
+            const at = row.projectionValues?.sessionListMetadata?.lastPromptAt ?? row.updatedAt
+            if (typeof at === 'number' && Number.isFinite(at) && (last === null || at > last)) last = at
+          }
+          if (last === null) {
+            const created = Date.parse(typeof item.createdAt === 'string' ? item.createdAt : '')
+            last = Number.isFinite(created) ? created : null
+          }
+          out.push({ id: item.workspaceId, item, last, running, sessionCount: sessionIds.length })
+        }
+        return out
+      }
+      /** 清空确认框的显隐（`shell.overlay` 里的那条注册读它）。 */
+      const purgeDialog = createSignal({ open: false, doneAt: 0 })
+
+      // 0.5) 「全部工作区」模式下把已隐藏的行调暗。
+      //      只写我们自己的样式表，不去改官方行节点；官方行自带
+      //      `data-row-key="workspace:<id>"`，属性若改名这里静默失效，功能不受影响。
+      ctx.effect(() => {
+        if (typeof document === 'undefined') return undefined
+        let node = document.getElementById(DIM_STYLE_ID)
+        if (node === null) {
+          node = document.createElement('style')
+          node.id = DIM_STYLE_ID
+          document.head.appendChild(node)
+        }
+        const sync = () => { node.textContent = dimRules(store.getIds(), store.mode()) }
+        sync()
+        const off = store.subscribe(sync)
+        return () => {
+          off()
+          node.remove()
+        }
+      }, TAG + 'dim hidden rows')
 
       // 1) 核心：Workspace 列表投影。
       ctx.effect(() => {
@@ -657,20 +1171,20 @@ window.__ModuleLoader__.load({
         installed = filter
         if (!filter.ok) {
           console.warn(TAG + 'the Workspace list source is not the expected observable; hiding is inactive.')
-          return () => { installed = { listenerCount: 0 } }
+          return () => { installed = { ok: false, resolve: () => null, listenerCount: 0, dispose: () => {} } }
         }
         return () => {
           filter.dispose()
-          installed = { listenerCount: 0 }
+          installed = { ok: false, resolve: () => null, listenerCount: 0, dispose: () => {} }
         }
       }, TAG + 'workspace list filter')
 
-      // 2) 工作区行右键/省略号：隐藏 / 取消隐藏。
+      // 2) 工作区行右键/省略号：隐藏 / 取消隐藏（只记 id）。
       ctx.effect(() => ctx.contextMenus.register({
         id: 'workspace-hide.menu',
         target: 'workspace',
         order: 350,
-        resolve: ({ workspaceId, path, displayTitle }) => {
+        resolve: ({ workspaceId }) => {
           if (typeof workspaceId !== 'string' || workspaceId === '') return []
           if (store.isHidden(workspaceId)) {
             return [{
@@ -685,14 +1199,7 @@ window.__ModuleLoader__.load({
             label: t('menu.hide'),
             icon: { key: 'workspace.hide' },
             separatorBefore: true,
-            run: () => {
-              store.hide({
-                id: workspaceId,
-                path: typeof path === 'string' ? path : '',
-                title: typeof displayTitle === 'string' ? displayTitle : '',
-                at: new Date().toISOString(),
-              })
-            },
+            run: () => { store.hide(workspaceId) },
           }]
         },
       }), TAG + 'workspace menu action')
@@ -703,46 +1210,144 @@ window.__ModuleLoader__.load({
         IconEyeOff,
       ))
 
-      // 4) 侧栏底部：隐藏列表的恢复入口。
-      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-        name: 'sidebar.footer.action',
-        id: 'workspace-hide.manage',
-        order: 40,
-        locale: LOCALE_NS,
-        inject: () => ({ hiddenWorkspaces: store }),
-      }, ManageButton))
+      // 4) 插件自己的主面板页。
+      const openPanel = () => {
+        try {
+          const layout = ctx.get('layout')
+          if (layout && typeof layout.selectPanel === 'function') {
+            layout.selectPanel(PANEL_ID)
+            return true
+          }
+        } catch (error) {
+          console.warn(TAG + 'could not open the panel', error)
+        }
+        return false
+      }
 
-      // 5) 诊断入口：控制台里能用，默认不打印任何东西。
+      ctx.effect(() => {
+        let off = null
+        try {
+          off = ctx.slots.register({
+            name: 'main',
+            key: PANEL_ID,
+            locale: LOCALE_NS,
+            inject: () => ({ t, store, lookup, purge, dialog: purgeDialog, idle: readIdle }),
+          }, WorkspaceHidePanel)
+        } catch (error) {
+          console.warn(TAG + 'the main panel seat is not available', error)
+        }
+        return () => {
+          try { if (typeof off === 'function') off() } catch {}
+        }
+      }, TAG + 'workspace hide panel')
+
+      // 5) 侧栏面板列表里的一行（点它选中上面的主面板）。
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: PANEL_ID,
+        order: PANEL_ORDER,
+        label: () => t('panel.title'),
+        locale: LOCALE_NS,
+      }, SidebarPanelIcon))
+
+      // 6) 清空确认框：注册到 root 的 `shell.overlay`。
+      //    官方契约（ui-layout）：kind 'list'、scope 'root'、无 owner props、
+      //    该层默认 click-through，条目要自己 pointer-events: auto。
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'workspace-hide.purge',
+        order: 500,
+        locale: LOCALE_NS,
+        inject: () => ({ t, store, purge, dialog: purgeDialog }),
+      }, PurgeDialogEntry))
+
+      // 7) 诊断入口：控制台里能用。
       ctx.effect(() => {
         const api = {
-          /** 当前隐藏项。 */
-          list: () => store.getSnapshot().map((record) => ({ id: record.id, title: record.title, path: record.path })),
-          /** 按 workspaceId 隐藏（标题/路径从当前快照里补，找不到就留空）。 */
-          hide: (workspaceId) => {
-            if (typeof workspaceId !== 'string' || workspaceId === '') return false
-            let path = ''
-            let title = ''
-            try {
-              const found = ctx.get('workspaces')?.list?.getSnapshot()?.items?.find((item) => item.workspaceId === workspaceId)
-              if (found !== undefined) { path = found.path; title = found.title }
-            } catch {}
-            store.hide({ id: workspaceId, path, title, at: new Date().toISOString() })
-            return store.isHidden(workspaceId)
-          },
+          list: () => store.getIds().slice(),
+          mode: () => store.mode(),
+          setMode: (mode) => { store.setMode(mode); return store.mode() },
+          hide: (workspaceId) => { store.hide(workspaceId); return store.isHidden(workspaceId) },
           unhide: (workspaceId) => { store.unhide(workspaceId); return !store.isHidden(workspaceId) },
-          clear: () => { store.clear(); return true },
-          /** 开关计时日志；返回最近一次打点。 */
-          debug: (on) => {
-            metrics.enabled = on === undefined ? !metrics.enabled : Boolean(on)
-            writeDebugFlag(metrics.enabled)
-            console.info(TAG + 'timing ' + (metrics.enabled ? 'on' : 'off'))
-            return metrics.last === null ? null : { ...metrics.last }
+          clear: () => { purge(); return true },
+          open: () => openPanel(),
+          /**
+           * 探针：确认「闲置天数」的时间来源。
+           * 控制台跑 `copy(JSON.stringify(__dshWorkspaceHide.dump(), null, 2))` 贴回来。
+           */
+          dump: () => {
+            const out = { workspaceCount: 0, sessionService: null, sessionPhase: null, workspaces: [], sessions: {}, coverage: {} }
+            const base = installed.raw ? installed.raw() : null
+            const items = isRecord(base) && Array.isArray(base.items) ? base.items : []
+            out.workspaceCount = items.length
+            out.workspaces = items.slice(0, 6).map((item) => ({
+              keys: Object.keys(item),
+              workspaceId: item.workspaceId,
+              title: item.title,
+              createdAt: item.createdAt,
+              updatedAt: item.updatedAt,
+              sessionIds: Array.isArray(item.sessionIds) ? item.sessionIds.length : null,
+            }))
+
+            let sessions = null
+            try {
+              sessions = ctx.get('sessions')
+            } catch {
+              sessions = null
+            }
+            out.sessionService = sessions ? Object.keys(sessions).slice(0, 12) : null
+            if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return out
+
+            const state = sessions.list.getSnapshot()
+            out.sessionPhase = state?.phase ?? null
+            const ids = Array.isArray(state?.ids) ? state.ids : []
+            const byId = state?.byId ?? {}
+            out.sessions = {
+              count: ids.length,
+              sample: ids.slice(0, 5).map((id) => {
+                const row = byId[id]
+                return {
+                  id,
+                  keys: row ? Object.keys(row) : null,
+                  updatedAt: row?.updatedAt ?? null,
+                  updatedAtType: row ? typeof row.updatedAt : null,
+                  lastPromptAt: row?.projectionValues?.sessionListMetadata?.lastPromptAt ?? null,
+                  cwd: row?.cwd ?? null,
+                  running: row?.running ?? null,
+                  blank: row?.blank ?? null,
+                }
+              }),
+            }
+
+            // 覆盖率：会话落在工作区路径下、却没出现在该工作区 sessionIds 里的数量。
+            const byPath = new Map()
+            const accounted = new Set()
+            for (const item of items) {
+              if (typeof item.path !== 'string') continue
+              byPath.set(item.path.toLowerCase(), item)
+              for (const sid of item.sessionIds ?? []) accounted.add(sid)
+            }
+            let cwdMatched = 0
+            let missingFromSessionIds = 0
+            for (const id of ids) {
+              const row = byId[id]
+              if (!row || typeof row.cwd !== 'string') continue
+              const owner = byPath.get(row.cwd.toLowerCase())
+              if (!owner) continue
+              cwdMatched += 1
+              if (!(owner.sessionIds ?? []).includes(id)) missingFromSessionIds += 1
+            }
+            out.coverage = {
+              sessionsAccountedInWorkspaces: accounted.size,
+              sessionsWithMatchingCwd: cwdMatched,
+              cwdMatchedButNotListed: missingFromSessionIds,
+            }
+            return out
           },
-          /** 当前状态：隐藏数量、订阅者数量、最近一次打点。 */
           stats: () => ({
-            hidden: store.getSnapshot().length,
-            listeners: installed === null ? 0 : installed.listenerCount,
-            timing: metrics.last === null ? null : { ...metrics.last },
+            hidden: store.getIds().length,
+            mode: store.mode(),
+            listeners: installed.ok ? installed.listenerCount : 0,
           }),
         }
         window.__dshWorkspaceHide = api
@@ -759,12 +1364,19 @@ window.__ModuleLoader__.load({
     // Node 侧单元测试用的纯函数。
     exports.lib = {
       STORAGE_KEY,
-      normalizeRecords,
-      parseHidden,
-      serializeHidden,
+      LEGACY_KEYS,
+      PANEL_ID,
+      MODES,
+      normalizeIds,
+      normalizeMode,
+      parseState,
+      serializeState,
       filterItems,
       createHiddenStore,
       installFilter,
+      loadStored,
+      saveStored,
+      purgeStored,
     }
     return module.exports
   },

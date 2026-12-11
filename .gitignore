@@ -3,6 +3,7 @@ node_modules/
 
 # 本地草稿 / 规划 / 探针脚本：不进仓库
 plan.md
+plan-v2.md
 docs/plan*.md
 *.local.md
 .probe*

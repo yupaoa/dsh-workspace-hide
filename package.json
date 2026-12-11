@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-hide",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "在侧栏和新建会话的选择器里隐藏不常用的工作区；工作区与其中的会话仍照常载入，官方插件零改动。",
   "keywords": [
     "deepseek",

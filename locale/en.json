@@ -2,6 +2,6 @@
   "meta": {
     "title": "Workspace hide",
     "description": "Hides rarely used workspaces from the sidebar and the new-session picker. Hiding only affects the lists: the workspace and its sessions still load. Manage them in the sidebar panel \"Workspace hide\" — switch the show mode, restore one, or clear the hidden list.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.en.md"
   }
 }

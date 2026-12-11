@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml/badge.svg)](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml)
 
+[English](README.en.md) | 中文
+
 给 DSH 的侧栏加一层「工作区隐藏」：不常用的工作区从列表里收起来，工作区本身和它的会话照常载入。
 
 ![工作区隐藏面板：显示范围三态、按闲置天数批量隐藏、可搜索的隐藏名单与清空入口；左侧是工作区菜单里的「隐藏工作区」](docs/images/preview.png)

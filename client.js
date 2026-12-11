@@ -17,7 +17,7 @@
  * 任何一步不符合预期时降级为「什么都不隐藏」，只打一条 warn，绝不弄坏 UI。
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-workspace-hide',
+  id: '@yupaoa/dsh-workspace-hide',
   factory: (require) => {
     var module = { exports: {} }
     var exports = module.exports

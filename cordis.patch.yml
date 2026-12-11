@@ -2,6 +2,7 @@
 # the host entry `workspace-hide`. The whole feature lives in the client half
 # (`client.js`, discovered from the `dsh.client` declaration in package.json);
 # the host half is a deliberate no-op.
+# `name:` must stay byte-for-byte identical to package.json's `name`.
 - insert:
     - id: workspace-hide
-      name: dsh-workspace-hide
+      name: "@yupaoa/dsh-workspace-hide"

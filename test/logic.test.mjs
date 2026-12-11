@@ -20,7 +20,7 @@ function resetStorage() {
 }
 
 test('module registers under the package name and declares the required services', () => {
-  assert.equal(client.id, 'dsh-workspace-hide')
+  assert.equal(client.id, '@yupaoa/dsh-workspace-hide')
   assert.ok(Array.isArray(client.inject))
   for (const service of ['slots', 'locale', 'contextMenus', 'workspaces']) {
     assert.ok(client.inject.includes(service), `inject should include ${service}`)

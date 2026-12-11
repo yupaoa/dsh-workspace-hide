@@ -1,6 +1,7 @@
 # dsh-workspace-hide
 
 [![CI](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml/badge.svg)](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@yupaoa/dsh-workspace-hide)](https://www.npmjs.com/package/@yupaoa/dsh-workspace-hide)
 
 [English](README.en.md) | 中文
 
@@ -53,6 +54,8 @@
 
 ## 安装
 
+包名是 **`@yupaoa/dsh-workspace-hide`**（未加 scope 的 `dsh-workspace-hide` 在 npm 上已被他人占用）。
+
 在本目录下用 DSH 的插件安装流程：**Plugins** → **Add plugin** → 选择本目录
 （或 `dsh plugin --profile <profile> add <本目录>`）。安装后刷新页面，侧栏面板列表里多一行「工作区隐藏」。
 
@@ -62,6 +65,9 @@
 git clone https://github.com/yupaoa/dsh-workspace-hide.git
 dsh plugin --profile desktop add ./dsh-workspace-hide
 ```
+
+> **从旧版本升级**：0.3.0 起包名从 `dsh-workspace-hide` 改成带 scope 的 `@yupaoa/dsh-workspace-hide`。
+> 因为客户端 loader 的 id 等于包名，**必须先卸载旧包再安装新包**，直接覆盖会触发重复 factory 注册。
 
 ## 开发
 

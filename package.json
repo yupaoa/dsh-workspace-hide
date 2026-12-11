@@ -1,6 +1,6 @@
 {
-  "name": "dsh-workspace-hide",
-  "version": "0.2.0",
+  "name": "@yupaoa/dsh-workspace-hide",
+  "version": "0.3.0",
   "description": "在侧栏和新建会话的选择器里隐藏不常用的工作区；工作区与其中的会话仍照常载入，官方插件零改动。",
   "keywords": [
     "deepseek",
@@ -43,6 +43,12 @@
   "homepage": "https://github.com/yupaoa/dsh-workspace-hide#readme",
   "bugs": {
     "url": "https://github.com/yupaoa/dsh-workspace-hide/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dsh": {
     "bundle": {

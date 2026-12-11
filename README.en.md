@@ -1,6 +1,7 @@
 # dsh-workspace-hide
 
 [![CI](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml/badge.svg)](https://github.com/yupaoa/dsh-workspace-hide/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@yupaoa/dsh-workspace-hide)](https://www.npmjs.com/package/@yupaoa/dsh-workspace-hide)
 
 [中文](README.md) | English
 
@@ -61,6 +62,9 @@ page only covers what it does, how to use it, and what to watch out for.
 
 ## Install
 
+The package name is **`@yupaoa/dsh-workspace-hide`** (the unscoped `dsh-workspace-hide` is taken on npm by
+someone else).
+
 From this directory, use DSH's plugin installation flow: **Plugins** → **Add plugin** → pick this directory
 (or `dsh plugin --profile <profile> add <this directory>`). After a page reload, the sidebar panel list has a
 new "Workspace hide" row.
@@ -71,6 +75,10 @@ From GitHub:
 git clone https://github.com/yupaoa/dsh-workspace-hide.git
 dsh plugin --profile desktop add ./dsh-workspace-hide
 ```
+
+> **Upgrading from an older version**: from 0.3.0 the package name carries the `@yupaoa` scope, because the
+> client loader id equals the package name, **uninstall the old package before installing the new one** —
+> installing over it triggers duplicate factory registration.
 
 ## Development
 

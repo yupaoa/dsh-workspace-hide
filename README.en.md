@@ -77,12 +77,7 @@ git clone https://github.com/yupaoa/dsh-workspace-hide.git
 dsh plugin --profile desktop add ./dsh-workspace-hide
 ```
 
-You can also install through the UI from this directory: **Plugins** → **Add plugin** → pick this directory
-(or type the package name). After a page reload, the sidebar panel list has a new "Workspace hide" row.
-
-> **Upgrading from an older version**: from 0.3.0 the package name carries the `@yupaoa` scope. Because the
-> client loader id equals the package name, **uninstall the old package before installing the new one** —
-> installing over it triggers duplicate factory registration.
+> **Upgrading from an older version**: from 0.3.0 the package name carries the `@yupaoa` scope.
 
 ## Development
 

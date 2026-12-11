@@ -69,11 +69,7 @@ git clone https://github.com/yupaoa/dsh-workspace-hide.git
 dsh plugin --profile desktop add ./dsh-workspace-hide
 ```
 
-也可以在本目录下用界面安装：**Plugins** → **Add plugin** → 选择本目录（或直接填包名）。
-安装后刷新页面，侧栏面板列表里多一行「工作区隐藏」。
-
-> **从旧版本升级**：0.3.0 起包名改成带 scope 的 `@yupaoa/dsh-workspace-hide`。因为客户端 loader 的 id
-> 等于包名，**必须先卸载旧包再安装新包**，直接覆盖会触发重复 factory 注册。
+> **从旧版本升级**：0.3.0 起包名改成带 scope 的 `@yupaoa/dsh-workspace-hide`。
 
 ## 开发
 

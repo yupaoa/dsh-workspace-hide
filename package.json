@@ -1,6 +1,6 @@
 {
   "name": "@yupaoa/dsh-workspace-hide",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "隐藏不常用的工作区，只影响显示：工作区与会话照常载入。",
   "keywords": [
     "deepseek",

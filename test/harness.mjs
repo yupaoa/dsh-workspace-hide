@@ -73,5 +73,5 @@ export async function loadClient() {
     throw new Error('unexpected require in client.js: ' + id)
   }
   const moduleExports = definition.factory(fakeRequire)
-  return { id: definition.id, window: win, ...moduleExports }
+  return { id: definition.id, window: win, source, ...moduleExports }
 }

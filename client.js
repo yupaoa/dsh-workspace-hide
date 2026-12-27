@@ -662,14 +662,14 @@ html[data-platform="darwin"] .dsh-wsh-page {
   border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: 6px;
   background: transparent;
-  color: var(--dsw-alias-state-danger-primary, var(--dsw-alias-label-primary));
+  color: var(--dsw-alias-state-error-primary);
   font: inherit;
   font-size: 13px;
   line-height: 20px;
   cursor: pointer;
 }
 .dsh-wsh-danger:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dsh-wsh-danger:focus-visible { outline: 2px solid var(--dsw-alias-state-danger-primary, var(--dsw-alias-brand-primary)); outline-offset: 1px; }
+.dsh-wsh-danger:focus-visible { outline: 2px solid var(--dsw-alias-state-error-primary); outline-offset: 1px; }
 .dsh-wsh-action:disabled, .dsh-wsh-danger:disabled { opacity: 0.45; cursor: default; background: transparent; }
 .dsh-wsh-idleRow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 8px; }
 .dsh-wsh-idleLabel { color: var(--dsw-alias-label-secondary); font-size: 14px; }
@@ -757,21 +757,21 @@ html[data-platform="darwin"] .dsh-wsh-page {
 .dsh-wsh-primary {
   height: 26px;
   padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-state-danger-primary, #e5484d);
+  border: 0.5px solid var(--dsw-alias-state-error-primary);
   border-radius: 6px;
   background: transparent;
-  color: var(--dsw-alias-state-danger-primary, #e5484d);
+  color: var(--dsw-alias-state-error-primary);
   font: inherit;
   font-size: 13px;
   line-height: 20px;
   cursor: pointer;
 }
 .dsh-wsh-primary:hover {
-  border-color: var(--dsw-alias-state-danger-primary, #e5484d);
+  border-color: var(--dsw-alias-state-error-primary);
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-state-danger-primary, #e5484d);
+  color: var(--dsw-alias-state-error-primary);
 }
-.dsh-wsh-primary:focus-visible { outline: 2px solid var(--dsw-alias-state-danger-primary, #e5484d); outline-offset: 1px; }
+.dsh-wsh-primary:focus-visible { outline: 2px solid var(--dsw-alias-state-error-primary); outline-offset: 1px; }
 `
 
     function ensureStyles() {
@@ -1241,10 +1241,9 @@ html[data-platform="darwin"] .dsh-wsh-page {
         return false
       }
 
-      ctx.effect(() => {
-        let off = null
+      ctx.slots.inject('main', () => {
         try {
-          off = ctx.slots.register({
+          return ctx.slots.register({
             name: 'main',
             key: PANEL_ID,
             locale: LOCALE_NS,
@@ -1252,11 +1251,9 @@ html[data-platform="darwin"] .dsh-wsh-page {
           }, WorkspaceHidePanel)
         } catch (error) {
           console.warn(TAG + 'the main panel seat is not available', error)
+          return () => {}
         }
-        return () => {
-          try { if (typeof off === 'function') off() } catch {}
-        }
-      }, TAG + 'workspace hide panel')
+      })
 
       // 5) 侧栏面板列表里的一行（点它选中上面的主面板）。
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({

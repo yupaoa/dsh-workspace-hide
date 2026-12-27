@@ -1,6 +1,6 @@
 {
   "name": "@yupaoa/dsh-workspace-hide",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "隐藏不常用的工作区，只影响显示：工作区与会话照常载入。",
   "keywords": [
     "deepseek",
@@ -45,7 +45,7 @@
     "url": "https://github.com/yupaoa/dsh-workspace-hide/issues"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
   },
   "publishConfig": {
     "access": "public"
@@ -58,8 +58,14 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-locale"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },
